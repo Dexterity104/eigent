@@ -18,10 +18,10 @@ import Folder from '@/components/Folder';
 import UpdateElectron from '@/components/update';
 import Workflow from '@/components/WorkFlow';
 import useChatStoreAdapter from '@/hooks/useChatStoreAdapter';
-import { ChatTaskStatus } from '@/types/constants';
+import { AgentStep, ChatTaskStatus } from '@/types/constants';
 import { ReactFlowProvider } from '@xyflow/react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { AddWorker } from '@/components/AddWorker';
@@ -38,6 +38,8 @@ import {
   useTriggerStore,
   WebSocketConnectionStatus,
 } from '@/store/triggerStore';
+import { useTriggerTaskStore } from '@/store/triggerTaskStore';
+import { TriggerStatus } from '@/types';
 import { Inbox, LayoutGrid, Plus, RefreshCw, Zap, ZapOff } from 'lucide-react';
 import Overview from './Project/Triggers';
 
@@ -62,13 +64,16 @@ import * as PopoverPrimitive from '@radix-ui/react-popover';
 // Connection status icon component
 function ConnectionStatusIcon({
   status,
+  showLiveAccent = false,
 }: {
   status: WebSocketConnectionStatus;
+  /** Green accent when triggers are armed or a trigger task is running */
+  showLiveAccent?: boolean;
 }) {
   const getStatusColor = () => {
     switch (status) {
       case 'connected':
-        return 'text-green-500';
+        return showLiveAccent ? 'text-green-500' : 'text-icon-primary';
       case 'connecting':
         return 'text-yellow-500 animate-pulse';
       case 'unhealthy':
@@ -132,6 +137,34 @@ export default function Home() {
   } = usePageTabStore();
 
   const { wsConnectionStatus, triggerReconnect } = useTriggerStore();
+  const triggersLive = useTriggerStore((s) =>
+    s.triggers.some((t) => t.status === TriggerStatus.Active)
+  );
+  const triggerExecutionInFlight = useTriggerTaskStore(
+    (s) => s.executionMappings.size > 0
+  );
+  const triggersIconLive = triggersLive || triggerExecutionInFlight;
+
+  const isWorkforceLive = useMemo(() => {
+    if (!chatStore?.activeTaskId || !chatStore.tasks[chatStore.activeTaskId]) {
+      return false;
+    }
+    const task = chatStore.tasks[chatStore.activeTaskId];
+    return (
+      task.status === ChatTaskStatus.RUNNING ||
+      task.status === ChatTaskStatus.PAUSE ||
+      task.messages.some(
+        (m) => m.step === AgentStep.TO_SUB_TASKS && !m.isConfirm
+      ) ||
+      (!task.messages.find((m) => m.step === AgentStep.TO_SUB_TASKS) &&
+        !task.hasWaitComfirm &&
+        task.messages.length > 0) ||
+      task.isTakeControl
+    );
+  }, [chatStore?.activeTaskId, chatStore?.tasks]);
+
+  const inboxTabHasAccent = hasAgentFiles || unviewedTabs.has('inbox');
+
   const authStore = useAuthStore.getState();
 
   const [activeWebviewId, setActiveWebviewId] = useState<string | null>(null);
@@ -532,7 +565,15 @@ export default function Home() {
                           value="workforce"
                           variant="info"
                           size="xs"
-                          icon={<LayoutGrid />}
+                          icon={
+                            <LayoutGrid
+                              className={
+                                isWorkforceLive
+                                  ? 'text-green-500'
+                                  : 'text-icon-primary'
+                              }
+                            />
+                          }
                           className="w-32"
                         >
                           {t('triggers.workspace')}
@@ -541,7 +582,15 @@ export default function Home() {
                           value="inbox"
                           variant="info"
                           size="xs"
-                          icon={<Inbox />}
+                          icon={
+                            <Inbox
+                              className={
+                                inboxTabHasAccent
+                                  ? 'text-green-500'
+                                  : 'text-icon-primary'
+                              }
+                            />
+                          }
                           showSubIcon={unviewedTabs.has('inbox')}
                           subIcon={
                             <span className="h-2 w-2 rounded-full bg-red-500" />
@@ -555,7 +604,10 @@ export default function Home() {
                           variant="info"
                           size="xs"
                           icon={
-                            <ConnectionStatusIcon status={wsConnectionStatus} />
+                            <ConnectionStatusIcon
+                              status={wsConnectionStatus}
+                              showLiveAccent={triggersIconLive}
+                            />
                           }
                           showSubIcon={unviewedTabs.has('triggers')}
                           subIcon={
@@ -692,7 +744,15 @@ export default function Home() {
                           value="workforce"
                           variant="info"
                           size="xs"
-                          icon={<LayoutGrid />}
+                          icon={
+                            <LayoutGrid
+                              className={
+                                isWorkforceLive
+                                  ? 'text-green-500'
+                                  : 'text-icon-primary'
+                              }
+                            />
+                          }
                           className="w-32"
                         >
                           {t('triggers.workspace')}
@@ -701,7 +761,15 @@ export default function Home() {
                           value="inbox"
                           variant="info"
                           size="xs"
-                          icon={<Inbox />}
+                          icon={
+                            <Inbox
+                              className={
+                                inboxTabHasAccent
+                                  ? 'text-green-500'
+                                  : 'text-icon-primary'
+                              }
+                            />
+                          }
                           showSubIcon={unviewedTabs.has('inbox')}
                           subIcon={
                             <span className="h-2 w-2 rounded-full bg-red-500" />
@@ -715,7 +783,10 @@ export default function Home() {
                           variant="info"
                           size="xs"
                           icon={
-                            <ConnectionStatusIcon status={wsConnectionStatus} />
+                            <ConnectionStatusIcon
+                              status={wsConnectionStatus}
+                              showLiveAccent={triggersIconLive}
+                            />
                           }
                           showSubIcon={unviewedTabs.has('triggers')}
                           subIcon={
