@@ -21,6 +21,79 @@ const defaultHeaders = {
   'Content-Type': 'application/json',
 };
 
+/**
+ * Turn FastAPI / proxy error bodies into a readable message.
+ * Avoids `new Error([object Object])` when `detail` is a structured dict.
+ */
+export function formatHttpErrorDetail(resData: unknown): string {
+  if (!resData || typeof resData !== 'object') {
+    return '';
+  }
+  const r = resData as Record<string, unknown>;
+  const detail = r.detail;
+
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail.trim();
+  }
+
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail
+      .map((item) => {
+        if (item && typeof item === 'object' && 'msg' in item) {
+          const loc = (item as { loc?: unknown[] }).loc;
+          const locStr = Array.isArray(loc)
+            ? loc.filter(Boolean).join('.')
+            : '';
+          const msg = String((item as { msg?: string }).msg || '');
+          return locStr ? `${locStr}: ${msg}` : msg;
+        }
+        try {
+          return JSON.stringify(item);
+        } catch {
+          return String(item);
+        }
+      })
+      .join('; ');
+  }
+
+  if (detail && typeof detail === 'object') {
+    const d = detail as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof d.message === 'string' && d.message.trim()) {
+      parts.push(d.message.trim());
+    }
+    if (typeof d.failed_stage === 'string' && d.failed_stage.trim()) {
+      parts.push(`Stage: ${d.failed_stage.trim()}`);
+    }
+    if (typeof d.error_type === 'string' && d.error_type.trim()) {
+      parts.push(`Type: ${d.error_type.trim()}`);
+    }
+    const nested = d.error as Record<string, unknown> | undefined;
+    if (
+      nested &&
+      typeof nested.message === 'string' &&
+      nested.message.trim() &&
+      nested.message !== d.message
+    ) {
+      parts.push(nested.message.trim());
+    }
+    if (parts.length > 0) {
+      return parts.join(' — ');
+    }
+    try {
+      return JSON.stringify(d);
+    } catch {
+      return 'Request failed';
+    }
+  }
+
+  if (typeof r.message === 'string' && r.message.trim()) {
+    return r.message.trim();
+  }
+
+  return '';
+}
+
 let baseUrl = '';
 export async function getBaseURL() {
   if (baseUrl) {
@@ -123,9 +196,8 @@ async function handleResponse(
     }
 
     if (!res.ok) {
-      const err: any = new Error(
-        resData?.detail || resData?.message || `HTTP error ${res.status}`
-      );
+      const msg = formatHttpErrorDetail(resData) || `HTTP error ${res.status}`;
+      const err: any = new Error(msg);
       err.response = { data: resData, status: res.status };
       throw err;
     }

@@ -161,3 +161,82 @@ export const appendV1ToEndpoint = (endpoint: string): string => {
     return `${trimmed.replace(/\/+$/, '')}/v1`;
   }
 };
+
+// --- Optional JSON generation parameters (stored in provider encrypted_config) ---
+
+export const DEFAULT_LOCAL_MODEL_EXTRA_JSON = `{
+  "temperature": 0.7,
+  "top_p": 1.0
+}`;
+
+const RESERVED_LOCAL_MODEL_ENCRYPTED_KEYS = new Set([
+  'model_platform',
+  'model_type',
+  'api_key',
+  'url',
+]);
+
+/** Split server encrypted_config into Monaco editor text (excluding reserved keys). */
+export function splitEncryptedConfigForEditor(
+  encrypted: Record<string, unknown> | null | undefined
+): string {
+  if (!encrypted || typeof encrypted !== 'object') {
+    return DEFAULT_LOCAL_MODEL_EXTRA_JSON;
+  }
+  const rest: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(encrypted)) {
+    if (!RESERVED_LOCAL_MODEL_ENCRYPTED_KEYS.has(k)) {
+      rest[k] = v;
+    }
+  }
+  if (Object.keys(rest).length === 0) {
+    return DEFAULT_LOCAL_MODEL_EXTRA_JSON;
+  }
+  return JSON.stringify(rest, null, 2);
+}
+
+export function parseLocalModelExtraJson(
+  raw: string
+):
+  | { ok: true; extras: Record<string, unknown> }
+  | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, extras: {} };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed)
+    ) {
+      return { ok: false, error: 'Must be a JSON object' };
+    }
+    const extras = { ...(parsed as Record<string, unknown>) };
+    for (const k of RESERVED_LOCAL_MODEL_ENCRYPTED_KEYS) {
+      delete extras[k];
+    }
+    return { ok: true, extras };
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: msg };
+  }
+}
+
+/** Return null if the string is a valid http(s) URL, otherwise an English code for i18n. */
+export function getLocalEndpointUrlIssue(
+  urlString: string
+): 'empty' | 'invalid' | 'protocol' | null {
+  const trimmed = urlString.trim();
+  if (!trimmed) return 'empty';
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return 'protocol';
+    }
+    return null;
+  } catch {
+    return 'invalid';
+  }
+}

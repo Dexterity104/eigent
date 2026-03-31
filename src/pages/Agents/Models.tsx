@@ -14,6 +14,7 @@
 
 import {
   fetchPost,
+  formatHttpErrorDetail,
   proxyFetchDelete,
   proxyFetchGet,
   proxyFetchPost,
@@ -40,6 +41,7 @@ import {
 import { INIT_PROVODERS } from '@/lib/llm';
 import { useAuthStore } from '@/store/authStore';
 import { Provider } from '@/types';
+import MonacoEditor from '@monaco-editor/react';
 import {
   Check,
   ChevronDown,
@@ -83,7 +85,9 @@ import {
   appendV1ToEndpoint,
   canAutoFixOllamaEndpoint,
   DARK_FILL_MODELS,
+  DEFAULT_LOCAL_MODEL_EXTRA_JSON,
   getDefaultLocalEndpoint,
+  getLocalEndpointUrlIssue,
   getLocalPlatformName,
   LLAMA_CPP_PROVIDER_ID,
   LMSTUDIO_PROVIDER_ID,
@@ -91,8 +95,10 @@ import {
   OLLAMA_ENDPOINT_AUTO_FIX_DESC,
   OLLAMA_ENDPOINT_AUTO_FIX_TITLE,
   OLLAMA_PROVIDER_ID,
+  parseLocalModelExtraJson,
   PROVIDER_AVATAR_URLS,
   SGLANG_PROVIDER_ID,
+  splitEncryptedConfigForEditor,
   toEndpointBaseUrl,
   VLLM_PROVIDER_ID,
 } from './localModels';
@@ -119,12 +125,41 @@ export default function SettingModels() {
   } = useAuthStore();
   const _navigate = useNavigate();
   const { t } = useTranslation();
-  const getValidateMessage = (res: any) =>
-    res?.message ??
-    res?.detail?.message ??
-    res?.detail?.error?.message ??
-    res?.error?.message ??
-    t('setting.validate-failed');
+  const getValidateMessage = (res: any) => {
+    if (res?.response?.data) {
+      const formatted = formatHttpErrorDetail(res.response.data);
+      if (formatted) return formatted;
+    }
+    return (
+      res?.message ??
+      res?.detail?.message ??
+      res?.detail?.error?.message ??
+      res?.error?.message ??
+      t('setting.validate-failed')
+    );
+  };
+
+  const formatModelValidateFailureMessage = (res: any): string => {
+    const parts: string[] = [];
+    if (res?.message) parts.push(String(res.message));
+    if (res?.failed_stage) parts.push(`[${res.failed_stage}]`);
+    if (res?.error_type) parts.push(String(res.error_type));
+    if (res?.diagnostic_info && typeof res.diagnostic_info === 'object') {
+      const di = res.diagnostic_info as Record<string, unknown>;
+      for (const key of ['model_call', 'tool_execution', 'network', 'hint']) {
+        const v = di[key];
+        if (typeof v === 'string' && v.trim()) parts.push(v);
+      }
+    }
+    if (res?.validation_stages && typeof res.validation_stages === 'object') {
+      const failed = Object.entries(res.validation_stages)
+        .filter(([, ok]) => ok === false)
+        .map(([k]) => k);
+      if (failed.length) parts.push(`Incomplete: ${failed.join(', ')}`);
+    }
+    const merged = [...new Set(parts)].filter(Boolean).join(' — ');
+    return merged || t('setting.validate-failed');
+  };
   const [items, _setItems] = useState<Provider[]>(
     INIT_PROVODERS.filter((p) => p.id !== 'local')
   );
@@ -187,6 +222,13 @@ export default function SettingModels() {
   const [localError, setLocalError] = useState<string | null>(null);
   const [localInputError, setLocalInputError] = useState(false);
   const [localPrefer, setLocalPrefer] = useState(false); // Local model prefer state (for current platform)
+  const [localModelExtraJson, setLocalModelExtraJson] = useState<
+    Record<string, string>
+  >({});
+  const [localAdvancedOpen, setLocalAdvancedOpen] = useState(false);
+  const [localModelExtraJsonError, setLocalModelExtraJsonError] = useState<
+    Record<string, string | undefined>
+  >({});
 
   // Per-platform model list state: { models, loading, error } keyed by platform ID.
   const [platformModelState, setPlatformModelState] = useState<
@@ -326,6 +368,19 @@ export default function SettingModels() {
             setLocalPlatform(platform);
           }
         });
+
+        const extraJsonMap: Record<string, string> = {};
+        LOCAL_MODEL_OPTIONS.forEach((m) => {
+          extraJsonMap[m.id] = DEFAULT_LOCAL_MODEL_EXTRA_JSON;
+        });
+        localProviders.forEach((local: any) => {
+          const platform =
+            local.encrypted_config?.model_platform || local.provider_name;
+          extraJsonMap[platform] = splitEncryptedConfigForEditor(
+            local.encrypted_config
+          );
+        });
+        setLocalModelExtraJson(extraJsonMap);
 
         setLocalEndpoints(endpoints);
         setLocalTypes(types);
@@ -675,8 +730,19 @@ export default function SettingModels() {
       setOllamaEndpointAutoFixedOnce(true);
     }
 
-    if (!currentEndpoint) {
+    if (!currentEndpoint.trim()) {
       setLocalError(t('setting.endpoint-url-can-not-be-empty'));
+      setLocalInputError(true);
+      setLocalVerifying(false);
+      return;
+    }
+    const urlIssue = getLocalEndpointUrlIssue(currentEndpoint);
+    if (urlIssue === 'invalid' || urlIssue === 'protocol') {
+      setLocalError(
+        urlIssue === 'protocol'
+          ? t('setting.local-model-url-protocol')
+          : t('setting.local-model-invalid-url')
+      );
       setLocalInputError(true);
       setLocalVerifying(false);
       return;
@@ -687,6 +753,25 @@ export default function SettingModels() {
       setLocalVerifying(false);
       return;
     }
+
+    const rawExtra =
+      localModelExtraJson[localPlatform] ?? DEFAULT_LOCAL_MODEL_EXTRA_JSON;
+    const parsedExtra = parseLocalModelExtraJson(rawExtra);
+    if (!parsedExtra.ok) {
+      setLocalModelExtraJsonError((prev) => ({
+        ...prev,
+        [localPlatform]: parsedExtra.error,
+      }));
+      setLocalError(t('setting.local-model-json-invalid'));
+      setLocalInputError(true);
+      setLocalVerifying(false);
+      return;
+    }
+    setLocalModelExtraJsonError((prev) => ({
+      ...prev,
+      [localPlatform]: undefined,
+    }));
+
     try {
       if (localPlatform === LLAMA_CPP_PROVIDER_ID) {
         await checkLlamaCppHealth(currentEndpoint);
@@ -732,12 +817,17 @@ export default function SettingModels() {
       // Current validation flow is not fully compatible.
       if (localPlatform !== LLAMA_CPP_PROVIDER_ID) {
         try {
-          const res = await fetchPost('/model/validate', {
+          const validateBody: Record<string, unknown> = {
             model_platform: localPlatform,
             model_type: currentType,
             api_key: 'not-required',
             url: currentEndpoint,
-          });
+            include_diagnostics: true,
+          };
+          if (Object.keys(parsedExtra.extras).length > 0) {
+            validateBody.extra_params = parsedExtra.extras;
+          }
+          const res = await fetchPost('/model/validate', validateBody);
           if (res.is_tool_calls && res.is_valid) {
             console.log('success');
             toast(t('setting.validate-success'), {
@@ -749,7 +839,7 @@ export default function SettingModels() {
           } else {
             console.log('failed', res.message);
             const toastId = toast(t('setting.validate-failed'), {
-              description: getValidateMessage(res),
+              description: formatModelValidateFailureMessage(res),
               action: {
                 label: t('setting.close'),
                 onClick: () => {
@@ -787,6 +877,7 @@ export default function SettingModels() {
         encrypted_config: {
           model_platform: localPlatform,
           model_type: currentType,
+          ...parsedExtra.extras,
         },
       };
 
@@ -825,7 +916,9 @@ export default function SettingModels() {
       await fetchModelsForPlatform(localPlatform, currentEndpoint);
     } catch (e: any) {
       setLocalError(
-        e.message || t('setting.verification-failed-please-check-endpoint-url')
+        getValidateMessage(e) ||
+          e.message ||
+          t('setting.verification-failed-please-check-endpoint-url')
       );
       setLocalInputError(true);
     } finally {
@@ -939,6 +1032,14 @@ export default function SettingModels() {
       }));
       setLocalTypes((prev) => ({ ...prev, [localPlatform]: '' }));
       setLocalProviderIds((prev) => ({ ...prev, [localPlatform]: undefined }));
+      setLocalModelExtraJson((prev) => ({
+        ...prev,
+        [localPlatform]: DEFAULT_LOCAL_MODEL_EXTRA_JSON,
+      }));
+      setLocalModelExtraJsonError((prev) => ({
+        ...prev,
+        [localPlatform]: undefined,
+      }));
       // Reset prefer state only if this platform was the preferred one
       if (localPrefer) {
         setLocalPrefer(false);
@@ -1718,6 +1819,62 @@ export default function SettingModels() {
                 disabled={!localEnabled}
               />
             )}
+            <div className="flex w-full flex-col gap-2 pb-1">
+              <button
+                type="button"
+                className="flex w-fit items-center gap-1 text-left text-body-sm font-medium text-text-information underline-offset-2 hover:underline disabled:opacity-50"
+                disabled={!localEnabled}
+                onClick={() => setLocalAdvancedOpen((o) => !o)}
+              >
+                {t('setting.local-model-advanced-json')}
+                {localAdvancedOpen ? (
+                  <ChevronUp className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+              </button>
+              {localAdvancedOpen && (
+                <>
+                  <p className="text-label-sm text-text-label">
+                    {t('setting.local-model-advanced-json-hint')}
+                  </p>
+                  {localModelExtraJsonError[platform] && (
+                    <span className="text-label-sm text-text-error">
+                      {localModelExtraJsonError[platform]}
+                    </span>
+                  )}
+                  <div className="overflow-hidden rounded-xl border border-solid border-border-primary">
+                    <MonacoEditor
+                      height="220px"
+                      width="100%"
+                      language="json"
+                      theme="vs-dark"
+                      value={
+                        localModelExtraJson[platform] ??
+                        DEFAULT_LOCAL_MODEL_EXTRA_JSON
+                      }
+                      onChange={(v) => {
+                        setLocalModelExtraJson((prev) => ({
+                          ...prev,
+                          [platform]: v ?? '',
+                        }));
+                        setLocalModelExtraJsonError((prev) => ({
+                          ...prev,
+                          [platform]: undefined,
+                        }));
+                      }}
+                      options={{
+                        minimap: { enabled: false },
+                        fontSize: 14,
+                        scrollBeyondLastLine: false,
+                        readOnly: !localEnabled,
+                        automaticLayout: true,
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
           </div>
           {/* Action Button */}
           <div className="flex justify-end gap-2 px-6 py-4">
